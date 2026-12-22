@@ -146,6 +146,7 @@ TABLES: list[TableSpec] = [
             text("token_hash"),
             date_time("token_expires_at"),
             text("pin"),
+            date_time("reminder_prepared_at"),
             date_time("reminder_sent_at"),
             date_time("confirmed_at"),
             date_time("cancelled_at"),

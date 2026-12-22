@@ -101,6 +101,12 @@ class InMemoryRepository(Repository):
     def add_strike_event(self, event):
         self.strike_events.append(copy.deepcopy(event))
 
+    def find_violation(self, reservation_id):
+        return next(
+            (copy.deepcopy(e) for e in self.strike_events if e.reservation_id == reservation_id and e.type != "REDUCTION"),
+            None,
+        )
+
     def add_fee(self, fee):
         self.fees.append(copy.deepcopy(fee))
 

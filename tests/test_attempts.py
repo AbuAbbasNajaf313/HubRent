@@ -23,3 +23,13 @@ def test_keys_are_independent():
     lim.record_failure("a", T0)
     assert lim.retry_after("a", T0) is not None
     assert lim.retry_after("b", T0) is None
+
+
+def test_expired_keys_are_forgotten():
+    """Beim Login bestimmt der Angreifer die Schlüssel. Alte dürfen den Speicher nicht füllen."""
+    limiter = AttemptLimiter(limit=5)
+    start = berlin(2026, 11, 23, 12)
+    for i in range(50):
+        limiter.record_failure(f"k{i}", start)
+    limiter.record_failure("neu", start + timedelta(minutes=2))
+    assert set(limiter._failures) == {"neu"}

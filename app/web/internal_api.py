@@ -6,7 +6,8 @@ zulässig ist. Ist nichts zu tun, kommt ``200`` mit ``"changed": false``.
 
 Idempotenz: Ein Cron-Job kann denselben Datensatz zweimal finden, n8n kann nach
 einem Timeout wiederholen. Ein zweiter Aufruf ändert dann nichts mehr, es gibt
-also nie doppelte Strikes, Gebühren oder Erinnerungen.
+also nie doppelte Strikes oder Gebühren. Erinnerungen gelten erst nach
+``reminder-delivered`` als gesendet und werden bis dahin wiederholt.
 
 Absicherung: Header ``X-Internal-Secret`` muss ``INTERNAL_API_SECRET`` entsprechen.
 Der Vergleich läuft mit ``hmac.compare_digest``, damit die Antwortzeit nichts über
@@ -57,6 +58,8 @@ def _respond(action: Callable[[str, object], object], reservation_id: str):
     result = action(reservation_id, now())
     body = {
         "changed": result.changed,
+        # Nur gesetzt, wenn eine andere Mail nötig ist als die übliche des Workflows
+        **({"event": result.extra["event"]} if "event" in result.extra else {}),
         "message": result.message,
         # Token (und damit Links) nur, wenn gerade ein neuer erzeugt wurde
         **svc.details(result.reservation, token=result.token if result.changed else None),
@@ -68,6 +71,11 @@ def _respond(action: Callable[[str, object], object], reservation_id: str):
 @bp.post("/reservations/<reservation_id>/reminder-sent")
 def reminder_sent(reservation_id: str):
     return _respond(hubrent().rentals.send_reminder, reservation_id)
+
+
+@bp.post("/reservations/<reservation_id>/reminder-delivered")
+def reminder_delivered(reservation_id: str):
+    return _respond(hubrent().rentals.reminder_delivered, reservation_id)
 
 
 @bp.post("/reservations/<reservation_id>/auto-cancel")

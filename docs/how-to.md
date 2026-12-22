@@ -38,6 +38,7 @@ stateDiagram-v2
   CONFIRMED --> CANCELLED_BY_CUSTOMER: Kunde storniert (< 24 h vorher = Strike)
   CONFIRMED --> PICKED_UP: PIN am Terminal
   CONFIRMED --> NO_SHOW: Abholfenster abgelaufen (Strike)
+  CONFIRMED --> CANCELLED_AUTO: Gerät vom Vormieter nicht zurück (kostenlos)
   PICKED_UP --> RETURNED: Rückgabe am Terminal
 ```
 
@@ -64,7 +65,9 @@ Kulanz: Storno innerhalb von 15 Minuten nach der Buchung ist immer kostenlos.
 **Fehlerbehandlung und Robustheit**
 
 - **Idempotenz:** Findet ein Cron-Lauf denselben Datensatz zweimal oder wiederholt n8n einen Aufruf, antwortet Flask mit
-  `"changed": false`. Es entstehen nie doppelte Strikes, Gebühren oder Mails. Deshalb darf n8n fehlgeschlagene Aufrufe gefahrlos wiederholen (3 Versuche).
+  `"changed": false`. Es entstehen nie doppelte Strikes oder Gebühren. Deshalb darf n8n fehlgeschlagene Aufrufe gefahrlos wiederholen (3 Versuche).
+- **Abbruchsicher:** Der Status wird bei einem No-Show zuletzt geschrieben. Nach einem Ausfall findet der nächste Lauf die Reservierung wieder
+  und ergänzt nur, was fehlt. Eine Erinnerung gilt erst als gesendet, wenn WF-01 den Mailversand an Flask meldet, sonst kommt sie nach 10 Minuten erneut.
 - **Fehler werden sichtbar:** Jeder Workflow meldet Fehler an WF-99. Ein Ausfall beim Protokollieren hält den Mailversand nicht auf.
 - **Absicherung:** Shared Secrets in beide Richtungen, keine Credentials in den exportierten Workflow-Dateien.
 - **Ohne Code anpassbar:** Fristen kommen aus der Konfiguration, Mailtexte stehen an einer Stelle (WF-01).

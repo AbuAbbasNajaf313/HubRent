@@ -215,6 +215,18 @@ def wf01() -> dict:
                 "html": "={{ $json.html }}",
                 "options": {"appendAttribution": False},
             },
+            retryOnFail=True,  # kurze Störungen beim Mailserver überbrücken
+            maxTries=3,
+            waitBetweenTries=5000,
+        ),
+        # Erst jetzt gilt die Erinnerung als gesendet. Ohne diese Meldung versucht WF-02 es später erneut.
+        if_true("War es die Erinnerung?", (1320, 100), "={{ $('Mail bauen').item.json.event === 'reservation.reminder' }}"),
+        http_post(
+            "Flask: reminder-delivered",
+            (1540, 0),
+            "={{ $env.HUBRENT_API_URL }}/api/internal/reservations/{{ $('Mail bauen').item.json.reservation_id }}/reminder-delivered",
+            "X-Internal-Secret",
+            "INTERNAL_API_SECRET",
         ),
         node(
             "EventLog-Eintrag",
@@ -263,6 +275,8 @@ def wf01() -> dict:
         ("Mail bauen", "Mail nötig?"),
         ("Mail bauen", "EventLog-Eintrag"),
         ("Mail nötig?", "Mail senden (Gmail SMTP)", 0),
+        ("Mail senden (Gmail SMTP)", "War es die Erinnerung?"),
+        ("War es die Erinnerung?", "Flask: reminder-delivered", 0),
         ("EventLog-Eintrag", "EventLog in Airtable"),
     )
     return workflow("WF-01", "Mail Dispatcher", nodes, connections)
@@ -288,7 +302,7 @@ def timed(key: str, name: str, formula: str, api_action: str, event: str) -> dic
             f"={{{{ {SELF_WEBHOOK} }}}}",
             "X-HubRent-Secret",
             "N8N_WEBHOOK_SECRET",
-            body=f"={{{{ JSON.stringify(Object.assign({{}}, $json, {{ event: '{event}' }})) }}}}",
+            body=f"={{{{ JSON.stringify(Object.assign({{ event: '{event}' }}, $json)) }}}}",
         ),
     ]
     connections = connect(

@@ -89,6 +89,27 @@ def test_timed_workflows_call_internal_api_with_secret(filename, action):
     assert nodes[f"Flask: {action}"]["retryOnFail"] is True
 
 
+def test_reminder_is_reported_only_after_mail_was_sent():
+    wf = load("wf01_mail_dispatcher.json")
+    nodes = {n["name"]: n for n in wf["nodes"]}
+    assert nodes["Mail senden (Gmail SMTP)"]["retryOnFail"] is True
+    after = lambda name: [t["node"] for t in wf["connections"][name]["main"][0]]  # noqa: E731
+    assert after("Mail senden (Gmail SMTP)") == ["War es die Erinnerung?"]
+    assert after("War es die Erinnerung?") == ["Flask: reminder-delivered"]
+    call = nodes["Flask: reminder-delivered"]["parameters"]
+    assert call["url"].endswith("/reminder-delivered") and call["headerParameters"]["parameters"][0]["name"] == "X-Internal-Secret"
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js nicht installiert")
+@pytest.mark.parametrize("answer, event", [({}, "reservation.no_show"), ({"event": "reservation.unavailable"},) * 2])
+def test_flask_may_choose_a_different_mail(answer, event):
+    call = next(n for n in load("wf04_no_show_check.json")["nodes"] if n["name"] == "An Mail Dispatcher")
+    inner = call["parameters"]["jsonBody"].removeprefix("={{").removesuffix("}}")
+    script = f"const $json = {json.dumps(answer)}; process.stdout.write({inner});"
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=20, check=True).stdout
+    assert json.loads(out)["event"] == (event if isinstance(event, str) else event["event"])
+
+
 # --- Airtable-Formeln: Expression mit Node auswerten und das Ergebnis prüfen ----------------
 
 def evaluate(expression: str, env: dict[str, str]) -> str:

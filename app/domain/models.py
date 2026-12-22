@@ -93,7 +93,8 @@ class Reservation:
     token_hash: str = ""
     token_expires_at: datetime | None = None
     pin: str = ""
-    reminder_sent_at: datetime | None = None
+    reminder_prepared_at: datetime | None = None  # Links erzeugt, Mail unterwegs
+    reminder_sent_at: datetime | None = None  # n8n hat den Versand gemeldet
     confirmed_at: datetime | None = None
     cancelled_at: datetime | None = None
     picked_up_at: datetime | None = None

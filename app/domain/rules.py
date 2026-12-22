@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Iterable
 
 from .errors import InvalidTransition
 from .models import Reservation, ReservationStatus as S
@@ -20,7 +21,8 @@ from .rule_config import RuleConfig
 
 ALLOWED_TRANSITIONS: dict[S, frozenset[S]] = {
     S.PENDING: frozenset({S.CONFIRMED, S.CANCELLED_BY_CUSTOMER, S.CANCELLED_AUTO}),
-    S.CONFIRMED: frozenset({S.PICKED_UP, S.CANCELLED_BY_CUSTOMER, S.NO_SHOW}),
+    # CANCELLED_AUTO: Das Gerät war nicht da (Vormieter hat es nicht zurückgegeben), siehe device_missing()
+    S.CONFIRMED: frozenset({S.PICKED_UP, S.CANCELLED_BY_CUSTOMER, S.NO_SHOW, S.CANCELLED_AUTO}),
     S.PICKED_UP: frozenset({S.RETURNED}),
     S.RETURNED: frozenset(),
     S.CANCELLED_BY_CUSTOMER: frozenset(),
@@ -50,9 +52,11 @@ def initial_status(start: datetime, now: datetime, rules: RuleConfig) -> S:
 # --- Fristen -----------------------------------------------------------------
 
 def reminder_due(r: Reservation, now: datetime, rules: RuleConfig) -> bool:
+    """Fällig, bis der Versand gemeldet ist. Nach dem Vorbereiten hat n8n ``reminder_retry`` Zeit dafür."""
     return (
         r.status is S.PENDING
         and r.reminder_sent_at is None
+        and (r.reminder_prepared_at is None or now >= r.reminder_prepared_at + rules.reminder_retry)
         and now >= r.start_at - rules.reminder_before
         and now < r.start_at - rules.confirm_deadline_before
     )
@@ -77,6 +81,22 @@ def can_pick_up(r: Reservation, now: datetime, rules: RuleConfig) -> bool:
 
 def no_show_due(r: Reservation, now: datetime, rules: RuleConfig) -> bool:
     return r.status is S.CONFIRMED and now > pickup_window(r, rules)[1]
+
+
+def device_missing(r: Reservation, others: Iterable[Reservation], now: datetime) -> bool:
+    """True, wenn der Vormieter das Gerät nicht rechtzeitig für ``r`` zurückgebracht hat.
+
+    Dann liegt es nicht am Kunden, wenn er nicht abholt oder kurzfristig storniert: kein Strike.
+    Gilt auch, wenn das Gerät erst nach Mietbeginn zurückkam.
+    """
+    for o in others:
+        if o.id == r.id or o.device_id != r.device_id or o.picked_up_at is None or o.start_at >= r.start_at:
+            continue
+        if o.returned_at is None and now > o.end_at:
+            return True
+        if o.returned_at is not None and o.returned_at > r.start_at:
+            return True
+    return False
 
 
 def is_on_time_return(r: Reservation, returned_at: datetime, rules: RuleConfig) -> bool:

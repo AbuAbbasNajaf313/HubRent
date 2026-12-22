@@ -19,7 +19,7 @@ samt Bestätigungs- und Storno-Links im Terminal-Log, statt erfolglos an n8n zu 
 | Seite | Zweck |
 |---|---|
 | `/` | Landingpage mit Ablauf und Strike-Erklärung |
-| `/register`, `/login` | Konto anlegen / anmelden (Logout per POST) |
+| `/register`, `/login` | Konto anlegen / anmelden (Logout per POST). Nach 5 falschen Passwörtern (bzw. 20 pro Adresse) in 5 min gesperrt |
 | `/geraete` | Katalog mit Filter nach Kategorie und Hub, „jetzt frei“-Badge |
 | `/geraete/<id>` | Detail + Buchungsformular, Live-Preis per HTMX (`/api/verfuegbarkeit`) |
 | `/konto` | Reservierungen, Bestätigen/Stornieren, Strike-Karte, offene Gebühren |
@@ -30,14 +30,15 @@ samt Bestätigungs- und Storno-Links im Terminal-Log, statt erfolglos an n8n zu 
 
 Alle Aufrufe brauchen den Header `X-Internal-Secret: <INTERNAL_API_SECRET>` (sonst `401`; ist kein Secret
 gesetzt, ist die API abgeschaltet: `503`). Alle Aktionen sind **idempotent**: Ist nichts (mehr) zu tun, kommt
-`200` mit `"changed": false`, und es entstehen keine doppelten Strikes, Gebühren oder Erinnerungen.
+`200` mit `"changed": false`, und es entstehen keine doppelten Strikes oder Gebühren.
 
 | Methode & Pfad | Wirkung |
 |---|---|
 | `GET /api/internal/health` | Healthcheck |
-| `POST /api/internal/reservations/<id>/reminder-sent` | setzt `reminder_sent_at`, liefert frische Links (`links.confirm`, `links.cancel`) |
+| `POST /api/internal/reservations/<id>/reminder-sent` | bereitet die Erinnerung vor (`reminder_prepared_at`), liefert frische Links (`links.confirm`, `links.cancel`). Ohne Versandmeldung nach 10 min erneut möglich |
+| `POST /api/internal/reservations/<id>/reminder-delivered` | WF-01 meldet: Mail ist raus. Setzt `reminder_sent_at` |
 | `POST /api/internal/reservations/<id>/auto-cancel` | `PENDING → CANCELLED_AUTO`, nur wenn die Frist erreicht ist |
-| `POST /api/internal/reservations/<id>/no-show` | `CONFIRMED → NO_SHOW`, Strike + ggf. Gebühr |
+| `POST /api/internal/reservations/<id>/no-show` | `CONFIRMED → NO_SHOW`, Strike + ggf. Gebühr. War das Gerät vom Vormieter nicht zurück: `CANCELLED_AUTO` ohne Strike, Antwort mit `"event": "reservation.unavailable"` |
 
 Die Antwort enthält alles für die Mail: `changed`, `message`, `reservation` (Code, Status, Zeiten in Berliner
 Zeit, PIN), `customer` (Name, E-Mail, Strike-Stand, `strike_text`), `device`, `hub`, `fee` (`{"amount": "55.00",

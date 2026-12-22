@@ -106,6 +106,10 @@ class Repository(ABC):
     def add_strike_event(self, event: StrikeEvent) -> None: ...
 
     @abstractmethod
+    def find_violation(self, reservation_id: str) -> StrikeEvent | None:
+        """Der Verstoß (No-Show oder Spätstorno) zu einer Reservierung, falls schon verbucht."""
+
+    @abstractmethod
     def add_fee(self, fee: Fee) -> None: ...
 
     @abstractmethod

@@ -39,7 +39,9 @@ flowchart LR
 
 Was die Automatisierung robust macht:
 
-- **Idempotent:** Doppelte Treffer oder Wiederholungen nach einem Timeout ändern nichts (`"changed": false`). Keine doppelten Strikes, Gebühren oder Mails.
+- **Idempotent:** Doppelte Treffer oder Wiederholungen nach einem Timeout ändern nichts (`"changed": false`). Keine doppelten Strikes oder Gebühren.
+- **Abbruchsicher:** Fällt Airtable mitten in einem No-Show aus, holt der nächste Lauf nur das Fehlende nach. Eine Erinnerung gilt erst als gesendet, wenn n8n den Mailversand meldet, sonst wird sie wiederholt.
+- **Fair bei Verspätung:** Nicht zurückgegebene Geräte sind nicht buchbar. Der nächste Kunde bekommt am Terminal ein Ersatzgerät, falls eins frei ist, und nie einen Strike dafür.
 - **Eine Stelle für alle Mails:** Vorlagen in [`n8n/src/mail_templates.js`](n8n/src/mail_templates.js), in Tests mit echten Daten aus Flask gerendert.
 - **Fehler werden sichtbar:** Jeder Workflow meldet an WF-99. Fällt nur das Protokollieren aus, gehen die Kundenmails trotzdem raus.
 - **Ohne Code anpassbar:** Fristen kommen aus der Konfiguration, Texte stehen in WF-01. Ein Demo-Modus lässt den ganzen Ablauf in unter 10 Minuten laufen.
@@ -119,7 +121,7 @@ docs/              How-to-Guide, Demo-Skript, Setup, Spezifikation
 - **Repository-Pattern** ([`base.py`](app/repository/base.py)): Services kennen nur die Schnittstelle, nicht Airtable.
 - **Decorator als Cache** ([`cached_repo.py`](app/repository/cached_repo.py)): spart Airtable-Aufrufe, eigene Änderungen sind sofort sichtbar.
 - **Idempotente API** ([`internal_api.py`](app/web/internal_api.py)): Wiederholungen sind gefahrlos.
-- **Sicherheit:** Geld als `Decimal`, Tokens und Passwörter nur gehasht, CSRF-Schutz, kein Statuswechsel per GET, PIN-Sperre nach 5 Fehlversuchen.
+- **Sicherheit:** Geld als `Decimal`, Tokens und Passwörter nur gehasht, CSRF-Schutz, kein Statuswechsel per GET, Sperre nach 5 Fehlversuchen bei PIN und Login.
 
 ## Tests
 
@@ -142,6 +144,8 @@ Getestet werden Regeln, Services, Airtable-Anbindung (gegen eine Fake-API), Web-
 - Airtable kennt keine Transaktionen: Gleichzeitige Buchungen werden per Nachkontrolle abgefangen.
 - Airtable-Gratis-Tarif (1.000 Aufrufe/Monat): Die Cron-Workflows laufen nur zur Demo. Direkte Stammdaten-Änderungen in Airtable sieht die App wegen des Caches nach spätestens 5 Minuten.
 - Gebühren werden erfasst, aber noch nicht eingezogen.
+- Erinnerungen werden „mindestens einmal“ verschickt: Geht nur die Versandmeldung verloren, kommt die Mail ein zweites Mal. Die übrigen Mails versucht n8n dreimal, danach meldet WF-99 den Fehler.
+- Überfällige Geräte werden gesperrt, aber noch nicht aktiv angemahnt.
 - **Phase 2:** Stripe (Testmodus), Admin-Dashboard mit No-Show-Quote, KI-Geräteberater (OpenAI), Make.com-Rechnungsworkflow, Warteliste.
 
 ## Lizenz

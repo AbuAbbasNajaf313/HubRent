@@ -113,6 +113,13 @@ def test_api_driven_events_render(flow):
     assert "55,00 €" in no_show_mail["html"] and "2 Strike(s)" in no_show_mail["html"]
 
 
+def test_unavailable_mail_promises_no_strike(flow):
+    svc, _, jonas = flow
+    r = svc.book(jonas.id, "type-BH", "hub-NK", RentalType.DAY, berlin(2026, 11, 30, 10), NOW).reservation
+    (mail,) = render([{"body": {"event": "reservation.unavailable", **svc.details(r)}}])
+    assert mail["send"] and "nicht rechtzeitig" in mail["text"] and "einen Strike gibt es nicht" in mail["html"]
+
+
 def test_html_is_escaped():
     body = {
         "event": "reservation.auto_cancelled",

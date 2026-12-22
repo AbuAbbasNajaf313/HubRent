@@ -33,6 +33,7 @@ START = berlin(2026, 12, 10, 10)
         (S.CONFIRMED, S.PICKED_UP),
         (S.CONFIRMED, S.CANCELLED_BY_CUSTOMER),
         (S.CONFIRMED, S.NO_SHOW),
+        (S.CONFIRMED, S.CANCELLED_AUTO),  # Gerät war nicht verfügbar
         (S.PICKED_UP, S.RETURNED),
     ],
 )
@@ -47,7 +48,7 @@ def test_allowed_transitions(current, target):
     [
         (S.PENDING, S.PICKED_UP),
         (S.PENDING, S.NO_SHOW),
-        (S.CONFIRMED, S.CANCELLED_AUTO),
+        (S.CONFIRMED, S.PENDING),
         (S.PICKED_UP, S.NO_SHOW),
         (S.NO_SHOW, S.CONFIRMED),
         (S.RETURNED, S.PICKED_UP),
