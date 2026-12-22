@@ -6,7 +6,7 @@ manchmal automatisch zur Vorschau. Ein GET darf deshalb nie etwas auslösen.
 """
 from __future__ import annotations
 
-from flask import Blueprint, render_template
+from flask import Blueprint, flash, render_template, request
 
 from app.domain.errors import DomainError
 from app.domain.models import ReservationStatus as S
@@ -52,7 +52,9 @@ def cancel(token: str):
     try:
         r = svc.reservation_for_token(token, now())
         assessment = svc.assess_cancellation(token, now())
-        if form.validate_on_submit():
+        if form.validate_on_submit() and "kostenlos" in request.form and not assessment.free_of_charge:
+            flash("Die kostenlose Frist ist inzwischen abgelaufen. Bitte entscheide neu.", "error")
+        elif form.validate_on_submit():
             res = svc.cancel(token, now())
             return render_template("links/cancelled.html", details=svc.details(res.reservation), result=res)
     except DomainError as exc:

@@ -34,7 +34,8 @@
     {% if item.cancellation.allowed %}
     <form method="post" action="{{ url_for('account.cancel', reservation_id=r.id) }}"
           {% if not item.cancellation.free_of_charge %}onsubmit="return confirm('Spätstorno: Das gibt einen Strike. Wirklich stornieren?')"{% endif %}>
-      {{ form.csrf_token }}{{ button('Stornieren', 'ghost' if item.cancellation.free_of_charge else 'danger') }}
+      {{ form.csrf_token }}{% if item.cancellation.free_of_charge %}<input type="hidden" name="kostenlos" value="1">{% endif %}
+      {{ button('Stornieren', 'ghost' if item.cancellation.free_of_charge else 'danger') }}
     </form>
     <p class="text-sm text-stone-500 self-center">{{ item.cancellation.reason }}</p>
     {% endif %}

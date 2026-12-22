@@ -287,10 +287,15 @@ class RentalService:
         r = self._by_token(token, now)
         return self._cancel(r, now)
 
-    def cancel_by_customer(self, reservation_id: str, customer_id: str, now: datetime) -> Result:
+    def cancel_by_customer(
+        self, reservation_id: str, customer_id: str, now: datetime, only_if_free: bool = False
+    ) -> Result:
+        """``only_if_free``: Die Seite hatte "kostenlos" angezeigt. Ist die Frist inzwischen vorbei, passiert nichts."""
         r = self._reservation(reservation_id)
         if r.customer_id != customer_id:
             raise DomainError("Diese Reservierung gehört nicht zu deinem Konto.")
+        if only_if_free and (a := self._assess(r, now)).allowed and not a.free_of_charge:
+            raise DomainError("Stornieren ist inzwischen nicht mehr kostenlos. Es wurde nichts storniert, bitte entscheide neu.")
         return self._cancel(r, now)
 
     def _cancel(self, r: Reservation, now: datetime) -> Result:

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {% if opened %}<meta http-equiv="refresh" content="15;url={{ url_for('terminal.kiosk', hub_id=hub.id, modus=mode) }}">{% endif %}
+  {% if opened or locked %}<meta http-equiv="refresh" content="{{ wait_seconds or 15 }};url={{ url_for('terminal.kiosk', hub_id=hub.id, modus=mode) }}">{% endif %}
   <title>Terminal · {{ hub.name }}</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
@@ -113,10 +113,11 @@
     </div>
   </div>
 
+  {% include "_submit_once.html" %}
   <script>
     // Uhr im Terminal-Kopf
     const clock = document.getElementById('clock');
-    const tick = () => clock.textContent = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    const tick = () => clock.textContent = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: {{ timezone|tojson }} });
     tick(); setInterval(tick, 10000);
 
     // Ziffernblock schreibt in das PIN-Feld

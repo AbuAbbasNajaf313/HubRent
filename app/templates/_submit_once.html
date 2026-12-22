@@ -1,0 +1,16 @@
+{# Doppelklick-Schutz für alle Formulare: Bei langsamer Datenbank würde der zweite Klick sonst doppelt buchen. #}
+<script data-submit-once>
+  (function () {
+    const release = form => { delete form.dataset.sent; form.classList.remove('opacity-60'); };
+    document.addEventListener('submit', event => {
+      const form = event.target;
+      if (event.defaultPrevented) return;  // z. B. Rückfrage mit "Abbrechen" beantwortet
+      if (form.dataset.sent) { event.preventDefault(); return; }
+      form.dataset.sent = '1';
+      form.classList.add('opacity-60');
+      setTimeout(() => release(form), 10000);  // Verbindung abgebrochen: erneut versuchen dürfen
+    });
+    // "Zurück" zeigt die Seite evtl. im alten Zustand: Formulare wieder freigeben
+    window.addEventListener('pageshow', () => document.querySelectorAll('form[data-sent]').forEach(release));
+  })();
+</script>
