@@ -38,6 +38,7 @@ def _render(hub, mode: str, status: int = 200, **ctx):
             hub=hub,
             mode=mode,
             modes=MODES,
+            timezone=str(hubrent().config.rules.timezone),
             lockers=lockers,
             form=ActionForm(),
             remaining=hubrent().terminal_limiter.remaining(key, now()),
@@ -65,7 +66,7 @@ def _attempt(hub, mode: str, action):
     wait = limiter.retry_after(key, t)
     if wait is not None:
         seconds = math.ceil(wait.total_seconds())
-        return _render(hub, mode, 429, error=f"Zu viele Fehlversuche. Bitte warte {seconds} Sekunden.", locked=True)
+        return _render(hub, mode, 429, error=f"Zu viele Fehlversuche. Bitte warte {seconds} Sekunden.", locked=True, wait_seconds=seconds)
     if not ActionForm().validate_on_submit():
         return _render(hub, mode, 400, error="Sitzung abgelaufen, bitte erneut versuchen.")
     try:

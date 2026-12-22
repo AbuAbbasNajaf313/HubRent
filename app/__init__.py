@@ -7,7 +7,7 @@ In-Memory-Repository einzusetzen. Ohne Argumente kommt alles aus der ``.env``.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from flask import Flask
@@ -37,6 +37,10 @@ class HubRent:
         self.rentals = RentalService(repo, config.rules, publisher, config.public_base_url)
         self.accounts = AccountService(repo)
         self.terminal_limiter = AttemptLimiter(limit=5)  # PIN-Fehlversuche pro Terminal und Minute
+        # Login: streng pro Konto und Adresse, dazu großzügiger pro Adresse gegen Durchprobieren vieler Konten.
+        # Nicht pro Konto allein, sonst könnte jeder fremde Konten aussperren.
+        self.login_limiter = AttemptLimiter(limit=5, window=timedelta(minutes=5))
+        self.login_ip_limiter = AttemptLimiter(limit=20, window=timedelta(minutes=5))
 
 
 def _build_repo(config: AppConfig) -> Repository:

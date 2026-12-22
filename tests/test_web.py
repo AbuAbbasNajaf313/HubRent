@@ -167,6 +167,13 @@ def test_book_far_ahead_then_confirm_in_account(client, ctx):
     assert repo.reservations[res.id].pin in html
 
 
+def test_binding_checkbox_does_not_reload_the_quote(client, ctx):
+    """Das Neuladen würde den Haken sofort wieder löschen, Buchen wäre dann unmöglich."""
+    html = client.get(f"/geraete/{type_and_hub(ctx[1])[0]}").get_data(as_text=True)
+    trigger = re.search(r'hx-trigger="([^"]*)"', html).group(1)
+    assert "change[!['binding', 'days'].includes(target.name)]" in trigger
+
+
 def test_short_notice_needs_binding_checkbox(client, ctx):
     repo = ctx[1]
     login(client, lena(ctx))

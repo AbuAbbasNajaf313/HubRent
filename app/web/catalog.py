@@ -1,8 +1,10 @@
 """Startseite, Gerätekatalog, Detailseite mit Live-Preis und Buchung."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from flask_login import current_user, login_required
+from flask_login import current_user
 from wtforms.fields.choices import SelectChoice
 
 from app.domain.errors import DomainError
@@ -51,6 +53,34 @@ def _booking_form(device_type_id: str, data=None) -> BookingForm:
     return form
 
 
+SELECTION = ("rental_type", "start", "days", "weekend_start")
+
+
+def _selection_url(form: BookingForm) -> str:
+    """Detailseite mit der bisherigen Auswahl, damit nach einem Fehler nichts neu eingegeben werden muss."""
+    selection = {name: form[name].data for name in SELECTION if form[name].data}
+    return url_for("catalog.device_detail", type_id=form.device_type_id.data, hub=form.hub_id.data, **selection)
+
+
+def _apply_selection(form: BookingForm, args, min_start: str) -> None:
+    """Übernimmt die Auswahl aus der Adresse. Unbrauchbare Werte fallen auf die Vorgaben zurück."""
+    if args.get("hub") in {c.value for c in form.hub_id.choices}:
+        form.hub_id.data = args["hub"]
+    if args.get("rental_type") in {rt.value for rt in RentalType}:
+        form.rental_type.data = args["rental_type"]
+    if args.get("weekend_start") in {c.value for c in form.weekend_start.choices}:
+        form.weekend_start.data = args["weekend_start"]
+    days = args.get("days", type=int)
+    if days and 1 <= days <= hubrent().config.rules.max_rental_days:
+        form.days.data = days
+    try:
+        start = datetime.fromisoformat(args.get("start", "")).strftime("%Y-%m-%dT%H:%M")
+    except ValueError:
+        return
+    if start >= min_start:
+        form.start.data = start
+
+
 @bp.route("/geraete/<type_id>")
 def device_detail(type_id: str):
     device_type = hubrent().repo.get_device_type(type_id)
@@ -58,18 +88,18 @@ def device_detail(type_id: str):
         abort(404)
     form = _booking_form(type_id, data=None)
     entry = next((e for e in hubrent().rentals.catalog(now()) if e.device_type.id == type_id), None)
-    if request.args.get("hub"):
-        form.hub_id.data = request.args["hub"]
-    elif entry and entry.free_total:
+    rules = hubrent().config.rules
+    min_start = next_possible_start(now(), rules).strftime("%Y-%m-%dT%H:%M")
+    if entry and entry.free_total:
         # Hub vorauswählen, an dem gerade etwas frei ist (nicht den mit dem Gerät in Wartung)
         form.hub_id.data = max(entry.free_by_hub, key=entry.free_by_hub.get)
-    rules = hubrent().config.rules
+    _apply_selection(form, request.args, min_start)
     return render_template(
         "catalog/detail.html",
         device_type=device_type,
         entry=entry,
         form=form,
-        min_start=next_possible_start(now(), rules).strftime("%Y-%m-%dT%H:%M"),
+        min_start=min_start,
         step_seconds=int(rules.start_granularity.total_seconds()),
         high_strikes=current_user.is_authenticated and customer().strikes >= 3,
     )
@@ -95,13 +125,17 @@ def availability():
 
 
 @bp.route("/buchen", methods=["POST"])
-@login_required
 def book():
     form = _booking_form(request.form.get("device_type_id", ""), data=request.form)
     type_id = form.device_type_id.data
+    if not type_id:
+        abort(404)
+    if not current_user.is_authenticated:  # statt @login_required: nach dem Login zurück zur Auswahl
+        flash("Bitte melde dich an.", "info")
+        return redirect(url_for("auth.login", next=_selection_url(form)))
     if not form.validate():
         flash(" ".join(e for errors in form.errors.values() for e in errors), "error")
-        return redirect(url_for("catalog.device_detail", type_id=type_id))
+        return redirect(_selection_url(form))
     try:
         rental_type = form.rental_type_enum()
         result = hubrent().rentals.book(
@@ -116,6 +150,6 @@ def book():
         )
     except DomainError as exc:  # auch NotAvailable, InvalidBookingTime
         flash(str(exc), "error")
-        return redirect(url_for("catalog.device_detail", type_id=type_id, hub=form.hub_id.data))
+        return redirect(_selection_url(form))
     # Post/Redirect/Get: Neu laden der Erfolgsseite bucht nicht ein zweites Mal.
     return redirect(url_for("account.reservation", reservation_id=result.reservation.id, neu=1))

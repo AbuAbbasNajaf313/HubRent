@@ -100,10 +100,16 @@ def test_reminder_sent_returns_fresh_links_once(ctx):
     assert booked.token not in body["links"]["confirm"]  # neuer Token
     assert body["reservation"]["code"] == booked.reservation.code
     assert body["customer"]["email"] == jonas.email and body["hub"]["name"] == "Hub Tempelhof"
-    assert repo.reservations[rid].reminder_sent_at is not None
+    assert repo.reservations[rid].reminder_sent_at is None  # erst nach der Versandmeldung
 
     again = client.post(url, headers=H).json
     assert again["changed"] is False and "links" not in again  # idempotent, kein neuer Token
+
+    delivered = f"/api/internal/reservations/{rid}/reminder-delivered"
+    assert client.post(delivered).status_code == 401
+    assert client.post(delivered, headers=H).json["changed"] is True
+    assert client.post(delivered, headers=H).json["changed"] is False
+    assert repo.reservations[rid].reminder_sent_at == clock.t
 
 
 # --- Auto-Storno ------------------------------------------------------------------
@@ -150,3 +156,16 @@ def test_no_show_on_picked_up_is_noop(ctx):
     clock.t = START_SOON + timedelta(hours=3)
     body = client.post(f"/api/internal/reservations/{res.id}/no-show", headers=H).json
     assert body["changed"] is False and body["reservation"]["status"] == S.PICKED_UP.value
+
+
+def test_no_show_reports_other_event_when_device_was_missing(ctx):
+    client, repo, clock, svc, jonas = ctx
+    first = svc.book(jonas.id, "type-PS", "hub-TH", RentalType.FOUR_HOURS, START_SOON, NOW, binding_accepted=True).reservation
+    second = svc.book(
+        jonas.id, "type-PS", "hub-TH", RentalType.FOUR_HOURS, START_SOON + timedelta(hours=6), NOW, binding_accepted=True
+    ).reservation
+    svc.pick_up("hub-TH", first.pin, START_SOON)
+    clock.t = START_SOON + timedelta(hours=9)
+    body = client.post(f"/api/internal/reservations/{second.id}/no-show", headers=H).json
+    assert body["changed"] is True and body["event"] == "reservation.unavailable"
+    assert body["fee"]["amount"] == "0.00" and body["customer"]["strikes"] == 1

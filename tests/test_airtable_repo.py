@@ -137,7 +137,9 @@ def test_update_reservation_sets_and_clears_fields(seeded):
     cus = repo.add_customer(Customer("", "a@example.com", "A")).id
     r = repo.add_reservation(make_res(dev, cus))
     r.status, r.pin, r.confirmed_at = S.CONFIRMED, "123456", NOW
+    r.reminder_prepared_at = NOW
     repo.update_reservation(r)
+    assert repo.get_reservation(r.id).reminder_prepared_at == NOW
     assert repo.get_reservation(r.id).pin == "123456"
     r.pin, r.confirmed_at = "", None
     repo.update_reservation(r)
@@ -176,7 +178,11 @@ def test_strikes_fees_and_event_log(seeded, base):
     repo, ids = seeded
     cus = repo.add_customer(Customer("", "a@example.com", "A")).id
     r = repo.add_reservation(make_res(ids["devices"]["NK-BH-01"], cus))
-    repo.add_strike_event(StrikeEvent(cus, r.id, "NO_SHOW", 2, Decimal("10.00"), NOW))
+    repo.add_strike_event(StrikeEvent(cus, r.id, "REDUCTION", 1, Decimal("0.00"), NOW))
+    assert repo.find_violation(r.id) is None
+    event = StrikeEvent(cus, r.id, "NO_SHOW", 2, Decimal("10.00"), NOW)
+    repo.add_strike_event(event)
+    assert repo.find_violation(r.id) == event and repo.find_violation("recANDERE") is None
     repo.add_fee(Fee(cus, r.id, Decimal("10.00"), ViolationType.NO_SHOW))
     repo.add_event_log(EventLogEntry("reservation.no_show", "n8n", r.id, {"fee": "10.00"}))
 
@@ -184,7 +190,7 @@ def test_strikes_fees_and_event_log(seeded, base):
     assert len(fees) == 1 and fees[0].amount == Decimal("10.00")
     assert fees[0].reason is ViolationType.NO_SHOW and fees[0].status == "OPEN"
 
-    strike = next(iter(base(T.STRIKE_EVENTS).records.values()))
+    strike = list(base(T.STRIKE_EVENTS).records.values())[-1]
     assert strike["customer"] == [cus] and strike["type"] == "NO_SHOW"
     log = next(iter(base(T.EVENT_LOG).records.values()))
     assert log["payload"] == '{"fee": "10.00"}' and log["source"] == "n8n"

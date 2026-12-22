@@ -130,6 +130,9 @@ class CachedRepository(Repository):
     def add_strike_event(self, event):
         self.inner.add_strike_event(event)
 
+    def find_violation(self, reservation_id):
+        return self.inner.find_violation(reservation_id)
+
     def add_fee(self, fee):
         self.inner.add_fee(fee)
 

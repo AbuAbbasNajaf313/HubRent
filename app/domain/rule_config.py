@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 @dataclass(frozen=True)
 class RuleConfig:
     reminder_before: timedelta = timedelta(hours=48)
+    reminder_retry: timedelta = timedelta(minutes=10)  # ohne Versandmeldung: Erinnerung erneut versuchen
     confirm_deadline_before: timedelta = timedelta(hours=24)
     late_cancel_before: timedelta = timedelta(hours=24)
     pickup_window_before: timedelta = timedelta(minutes=30)
@@ -44,6 +45,7 @@ class RuleConfig:
 
         return cls(
             reminder_before=hours("REMINDER_HOURS_BEFORE", 48),
+            reminder_retry=timedelta(minutes=1) if demo else timedelta(minutes=10),
             confirm_deadline_before=hours("CONFIRM_DEADLINE_HOURS_BEFORE", 24),
             late_cancel_before=hours("LATE_CANCEL_HOURS_BEFORE", 24),
             pickup_window_before=minutes("PICKUP_WINDOW_BEFORE_MIN", 30),

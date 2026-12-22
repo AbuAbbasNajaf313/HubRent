@@ -7,9 +7,14 @@ egal ob der Auslöser ein Kunde (Flask-UI), das Terminal oder n8n (interne API) 
 Idempotenz: Die n8n-Aufrufe (send_reminder, auto_cancel, mark_no_show) dürfen
 beliebig oft kommen. Ist nichts (mehr) zu tun, wird ``changed=False`` geliefert
 und nichts verändert. Wichtig, weil Cron-Jobs und Retries doppelt feuern können.
+
+Abbruchsicher: Airtable kennt keine Transaktionen. Bei einem Verstoß wird deshalb der
+Status *zuletzt* geschrieben. Fällt vorher etwas aus, bleibt die Reservierung CONFIRMED,
+der nächste Lauf findet sie wieder und ergänzt nur, was noch fehlt.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -20,6 +25,7 @@ from app.domain.availability import BLOCKING_STATUSES, count_free_devices, find_
 from app.domain.errors import DomainError, InvalidBookingTime, NotAvailable, NotFound
 from app.domain.models import (
     Customer,
+    Device,
     DeviceType,
     RentalType,
     Reservation,
@@ -33,6 +39,8 @@ from app.repository.base import EventLogEntry, Fee, Repository, StrikeEvent
 
 from .events import EventPublisher
 from .tokens import hash_token, new_pin, new_reservation_code, new_token
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -115,7 +123,7 @@ class RentalService:
         devices = self.repo.list_devices(device_type_id, hub_id)
         reservations = self.repo.list_reservations_for_devices([d.id for d in devices])
         free = count_free_devices(
-            devices, reservations, device_type_id, hub_id, start_utc, end, self.rules.buffer_after_rental
+            devices, reservations, device_type_id, hub_id, start_utc, end, self.rules.buffer_after_rental, now
         )
         return Quote(
             price=compute_price(rental_type, device_type.daily_rate, days),
@@ -145,7 +153,7 @@ class RentalService:
                 device_type=t,
                 prices={rt: compute_price(rt, t.daily_rate) for rt in RentalType},
                 free_by_hub={
-                    h.id: count_free_devices(devices, reservations, t.id, h.id, start, end, buffer) for h in hubs
+                    h.id: count_free_devices(devices, reservations, t.id, h.id, start, end, buffer, now) for h in hubs
                 },
             )
             for t in sorted(types, key=lambda t: (t.category, t.name))
@@ -159,7 +167,7 @@ class RentalService:
             item = AccountItem(
                 reservation=r,
                 details=self._payload(r, customer),
-                cancellation=R.assess_cancellation(r, now, self.rules),
+                cancellation=self._assess(r, now),
                 can_confirm=R.can_confirm(r, now, self.rules),
             )
             (active if r.status in BLOCKING_STATUSES else past).append(item)
@@ -198,7 +206,7 @@ class RentalService:
         devices = self.repo.list_devices(device_type_id, hub_id)
         reservations = self.repo.list_reservations_for_devices([d.id for d in devices])
         device = find_free_device(
-            devices, reservations, device_type_id, hub_id, q.start_at, q.end_at, self.rules.buffer_after_rental
+            devices, reservations, device_type_id, hub_id, q.start_at, q.end_at, self.rules.buffer_after_rental, now=now
         )
         if device is None:
             raise NotAvailable("Für diesen Zeitraum ist an diesem Hub kein Gerät frei.")
@@ -228,7 +236,7 @@ class RentalService:
         # Nachkontrolle gegen gleichzeitige Buchungen (Airtable kennt keine Transaktionen)
         others = self.repo.list_reservations_for_devices([device.id])
         if not is_device_free(
-            device, others, q.start_at, q.end_at, self.rules.buffer_after_rental, ignore_reservation_id=reservation.id
+            device, others, q.start_at, q.end_at, self.rules.buffer_after_rental, reservation.id, now
         ):
             reservation.status = S.CANCELLED_AUTO
             reservation.cancelled_at = now
@@ -264,34 +272,54 @@ class RentalService:
         return Result(True, r, customer, token=token)
 
     def assess_cancellation(self, token: str, now: datetime) -> R.CancellationAssessment:
-        return R.assess_cancellation(self._by_token(token, now), now, self.rules)
+        return self._assess(self._by_token(token, now), now)
+
+    def _assess(self, r: Reservation, now: datetime) -> R.CancellationAssessment:
+        assessment = R.assess_cancellation(r, now, self.rules)
+        if assessment.allowed and not assessment.free_of_charge and self._device_missing(r, now):
+            return R.CancellationAssessment(True, True, "Kostenlos: Das Gerät wurde nicht rechtzeitig zurückgegeben.")
+        return assessment
+
+    def _device_missing(self, r: Reservation, now: datetime) -> bool:
+        return R.device_missing(r, self.repo.list_reservations_for_devices([r.device_id]), now)
 
     def cancel(self, token: str, now: datetime) -> Result:
         r = self._by_token(token, now)
         return self._cancel(r, now)
 
-    def cancel_by_customer(self, reservation_id: str, customer_id: str, now: datetime) -> Result:
+    def cancel_by_customer(
+        self, reservation_id: str, customer_id: str, now: datetime, only_if_free: bool = False
+    ) -> Result:
+        """``only_if_free``: Die Seite hatte "kostenlos" angezeigt. Ist die Frist inzwischen vorbei, passiert nichts."""
         r = self._reservation(reservation_id)
         if r.customer_id != customer_id:
             raise DomainError("Diese Reservierung gehört nicht zu deinem Konto.")
+        if only_if_free and (a := self._assess(r, now)).allowed and not a.free_of_charge:
+            raise DomainError("Stornieren ist inzwischen nicht mehr kostenlos. Es wurde nichts storniert, bitte entscheide neu.")
         return self._cancel(r, now)
 
     def _cancel(self, r: Reservation, now: datetime) -> Result:
         customer = self._customer(r.customer_id)
-        assessment = R.assess_cancellation(r, now, self.rules)
+        assessment = self._assess(r, now)
         if not assessment.allowed:
             raise DomainError(assessment.reason)
-        R.transition(r, S.CANCELLED_BY_CUSTOMER)
-        r.cancelled_at = now
-        self.repo.update_reservation(r)
         fee = Decimal("0.00")
         if not assessment.free_of_charge:
             customer, fee = self._apply_violation(customer, r, ViolationType.LATE_CANCEL, now)
+        R.transition(r, S.CANCELLED_BY_CUSTOMER)  # zuletzt, siehe Modul-Docstring
+        r.cancelled_at = now
+        self.repo.update_reservation(r)
+        if not assessment.free_of_charge:
+            self._emit_strike(r, customer, ViolationType.LATE_CANCEL, fee)
         self._emit("reservation.cancelled", r, customer, extra={"free_of_charge": assessment.free_of_charge, "fee": fee})
         return Result(True, r, customer, fee=fee, message=assessment.reason, extra={"free_of_charge": assessment.free_of_charge})
 
     # ------------------------------------------------------------------ n8n (idempotent)
     def send_reminder(self, reservation_id: str, now: datetime) -> Result:
+        """Bereitet die Erinnerung vor. Als gesendet gilt sie erst nach ``reminder_delivered``.
+
+        Bleibt die Versandmeldung aus (Mailserver gestört), ist sie nach ``reminder_retry`` erneut fällig.
+        """
         r = self._reservation(reservation_id)
         customer = self._customer(r.customer_id)
         if not R.reminder_due(r, now, self.rules):
@@ -299,11 +327,21 @@ class RentalService:
         token, token_hash = new_token()  # neuer Token, da der alte nur als Hash existiert
         r.token_hash = token_hash
         r.token_expires_at = r.start_at
-        r.reminder_sent_at = now
+        r.reminder_prepared_at = now
         self.repo.update_reservation(r)
         payload = self._payload(r, customer, token=token)
         self._log("reminder.prepared", "n8n", r, {})
         return Result(True, r, customer, token=token, extra={"mail": payload})
+
+    def reminder_delivered(self, reservation_id: str, now: datetime) -> Result:
+        """n8n meldet: Die Erinnerungsmail ist raus."""
+        r = self._reservation(reservation_id)
+        customer = self._customer(r.customer_id)
+        if r.reminder_prepared_at is None or r.reminder_sent_at is not None:
+            return Result(False, r, customer, message="Kein Versand offen.")
+        r.reminder_sent_at = now
+        self.repo.update_reservation(r)
+        return Result(True, r, customer)
 
     def auto_cancel(self, reservation_id: str, now: datetime) -> Result:
         r = self._reservation(reservation_id)
@@ -321,30 +359,57 @@ class RentalService:
         customer = self._customer(r.customer_id)
         if not R.no_show_due(r, now, self.rules):
             return Result(False, r, customer, message="Kein No-Show fällig.")
-        R.transition(r, S.NO_SHOW)
-        self.repo.update_reservation(r)
+        if self._device_missing(r, now):
+            return self._release_unavailable(r, customer, now)
         customer, fee = self._apply_violation(customer, r, ViolationType.NO_SHOW, now)
+        R.transition(r, S.NO_SHOW)  # zuletzt, siehe Modul-Docstring
+        self.repo.update_reservation(r)
+        self._emit_strike(r, customer, ViolationType.NO_SHOW, fee)
         self._log("reservation.no_show", "n8n", r, {"fee": str(fee)})
         payload = self._payload(r, customer, extra={"fee": fee})
         return Result(True, r, customer, fee=fee, extra={"mail": payload})
 
+    def _release_unavailable(self, r: Reservation, customer: Customer, now: datetime) -> Result:
+        """Nicht abgeholt, weil das Fach leer war: kostenlos beenden, kein Strike."""
+        R.transition(r, S.CANCELLED_AUTO)
+        r.cancelled_at = now
+        self.repo.update_reservation(r)
+        event = "reservation.unavailable"
+        self._log(event, "n8n", r, {})
+        return Result(True, r, customer, message="Gerät war nicht verfügbar.", extra={"event": event})
+
     # ------------------------------------------------------------------ Terminal
     def pick_up(self, hub_id: str, pin: str, now: datetime) -> Result:
         devices = {d.id: d for d in self.repo.list_devices(hub_id=hub_id)}
-        candidates = [
-            r
-            for r in self.repo.list_reservations_for_devices(list(devices))
-            if r.status is S.CONFIRMED and r.pin == pin
-        ]
+        reservations = self.repo.list_reservations_for_devices(list(devices))
+        candidates = [r for r in reservations if r.status is S.CONFIRMED and r.pin == pin]
         r = next((c for c in candidates if R.can_pick_up(c, now, self.rules)), None)
         if r is None:
             raise DomainError("PIN ungültig oder außerhalb des Abholfensters.")
+        if any(o.device_id == r.device_id and o.status is S.PICKED_UP for o in reservations):
+            self._switch_device(r, devices, reservations, now)  # Fach ist leer
         R.transition(r, S.PICKED_UP)
         r.picked_up_at = now
         self.repo.update_reservation(r)
         customer = self._customer(r.customer_id)
         self._emit("reservation.picked_up", r, customer)
         return Result(True, r, customer, extra={"locker_number": devices[r.device_id].locker_number})
+
+    def _switch_device(
+        self, r: Reservation, devices: dict[str, Device], reservations: list[Reservation], now: datetime
+    ) -> None:
+        """Der Vormieter hat das Gerät noch: auf ein freies Gerät desselben Typs im selben Hub ausweichen."""
+        current = devices[r.device_id]
+        replacement = find_free_device(
+            devices.values(), reservations, current.device_type_id, current.hub_id,
+            r.start_at, r.end_at, self.rules.buffer_after_rental, r.id, now,
+        )
+        if replacement is None:
+            raise DomainError(
+                "Dein Gerät ist leider noch nicht zurück und es ist kein Ersatz frei. "
+                "Du kannst es später noch einmal versuchen oder kostenlos stornieren. Einen Strike gibt es dafür nicht."
+            )
+        r.device_id = replacement.id
 
     def return_item(self, reservation_id: str, now: datetime) -> Result:
         r = self._reservation(reservation_id)
@@ -385,14 +450,25 @@ class RentalService:
     def _apply_violation(
         self, customer: Customer, r: Reservation, violation: ViolationType, now: datetime
     ) -> tuple[Customer, Decimal]:
-        v = register_violation(customer.strikes, violation, r.daily_rate_snapshot)
-        customer.strikes, customer.clean_streak = v.strikes_after, v.clean_streak_after
+        """Verbucht Strike und Gebühr genau einmal pro Reservierung, auch nach einem Abbruch.
+
+        Der StrikeEvent entsteht zuerst und hält Strike-Stand und Gebühr fest. Gibt es ihn schon,
+        wird nicht neu gerechnet, sondern nur nachgeholt, was nach ihm hätte passieren sollen.
+        """
+        event = self.repo.find_violation(r.id)
+        if event is None:
+            v = register_violation(customer.strikes, violation, r.daily_rate_snapshot)
+            event = StrikeEvent(customer.id, r.id, violation.value, v.strikes_after, v.fee, now)
+            self.repo.add_strike_event(event)
+        customer.strikes, customer.clean_streak = max(customer.strikes, event.strikes_after), 0
         self.repo.update_customer(customer)
-        self.repo.add_strike_event(StrikeEvent(customer.id, r.id, violation.value, v.strikes_after, v.fee, now))
-        if v.fee > 0:
-            self.repo.add_fee(Fee(customer.id, r.id, v.fee, violation))
-        self._emit("strike.issued", r, customer, extra={"violation": violation.value, "fee": v.fee})
-        return customer, v.fee
+        fee = event.fee_amount
+        if fee > 0 and not any(f.reservation_id == r.id for f in self.repo.list_fees_for_customer(customer.id)):
+            self.repo.add_fee(Fee(customer.id, r.id, fee, ViolationType(event.type)))
+        return customer, fee
+
+    def _emit_strike(self, r: Reservation, customer: Customer, violation: ViolationType, fee: Decimal) -> None:
+        self._emit("strike.issued", r, customer, extra={"violation": violation.value, "fee": fee})
 
     def _by_token(self, token: str, now: datetime) -> Reservation:
         r = self.repo.find_reservation_by_token_hash(hash_token(token or ""))
@@ -481,4 +557,8 @@ class RentalService:
         self._log(event_type, "flask", r, {"delivered": ok})
 
     def _log(self, event_type: str, source: str, r: Reservation, payload: dict[str, Any]) -> None:
-        self.repo.add_event_log(EventLogEntry(event_type, source, r.id, payload))
+        """Protokollieren ist "best effort": Der Vorgang ist gespeichert und darf daran nicht scheitern."""
+        try:
+            self.repo.add_event_log(EventLogEntry(event_type, source, r.id, payload))
+        except Exception as exc:
+            log.warning("EventLog-Eintrag %s für %s fehlgeschlagen: %s", event_type, r.code, exc)

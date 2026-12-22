@@ -197,6 +197,7 @@ _RESERVATION_TIMES = (
     "start_at",
     "end_at",
     "token_expires_at",
+    "reminder_prepared_at",
     "reminder_sent_at",
     "confirmed_at",
     "cancelled_at",
@@ -378,6 +379,20 @@ class AirtableRepository(Repository):
                 "created_at": dt_to_airtable(event.created_at),
             },
         )
+
+    def find_violation(self, reservation_id):
+        for rec in self._where(T.STRIKE_EVENTS, reservation_id=reservation_id):
+            f = rec["fields"]
+            if f.get("type") != "REDUCTION":
+                return StrikeEvent(
+                    customer_id=_link_id(f, "customer_id", "customer"),
+                    reservation_id=reservation_id,
+                    type=f["type"],
+                    strikes_after=int(f.get("strikes_after", 0)),
+                    fee_amount=money_from_airtable(f.get("fee_amount")),
+                    created_at=dt_from_airtable(f.get("created_at")),
+                )
+        return None
 
     def add_fee(self, fee: Fee):
         self._create(

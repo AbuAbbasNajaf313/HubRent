@@ -110,6 +110,16 @@ const TEMPLATES = {
     text: `Hallo ${d.customer.full_name}, deine Reservierung ${d.reservation.code} wurde mangels Bestätigung kostenlos freigegeben.`,
   }),
 
+  // Vormieter hat das Gerät nicht zurückgebracht (WF-04 statt No-Show)
+  'reservation.unavailable': (d) => ({
+    subject: `Gerät nicht verfügbar: ${d.device.name} (${d.reservation.code})`,
+    heading: 'Dein Gerät war leider nicht da',
+    html: `<p>Hallo ${esc(d.customer.full_name)},</p><p>dein Gerät wurde nicht rechtzeitig zurückgegeben. Das tut uns leid. ` +
+      'Wir haben deine Reservierung kostenlos beendet, einen Strike gibt es nicht.</p>' + facts(d),
+    text: `Hallo ${d.customer.full_name}, dein Gerät (${d.device.name}, ${d.reservation.code}) wurde nicht rechtzeitig ` +
+      'zurückgegeben. Wir haben deine Reservierung kostenlos beendet, einen Strike gibt es nicht.',
+  }),
+
   'reservation.cancelled': (d) => {
     const free = !d.extra || d.extra.free_of_charge !== false;
     const fee = feeOf(d);

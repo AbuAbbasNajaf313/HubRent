@@ -62,7 +62,9 @@ def confirm(reservation_id: str):
 def cancel(reservation_id: str):
     if ActionForm().validate_on_submit():
         try:
-            res = hubrent().rentals.cancel_by_customer(reservation_id, customer().id, now())
+            res = hubrent().rentals.cancel_by_customer(
+                reservation_id, customer().id, now(), only_if_free="kostenlos" in request.form
+            )
             flash(f"Storniert. {res.message}", "success" if res.extra["free_of_charge"] else "error")
         except DomainError as exc:
             flash(str(exc), "error")

@@ -36,9 +36,13 @@
     </div>
     {% endif %}
 
+    {# Wann der Preis neu lädt:
+       - "pageshow" statt "load": Nach "Zurück" stellt der Browser die Eingaben erst spät wieder her.
+       - Nicht beim Haken "verbindlich": Er liegt in #quote und wäre sofort wieder weg.
+       - Tage nur über "input": Ihr "change" kommt erst beim Verlassen des Feldes, also beim Klick auf den Haken. #}
     <form id="booking" method="post" action="{{ url_for('catalog.book') }}"
           class="rounded-xl bg-white border border-stone-200 p-6 space-y-5 lg:sticky lg:top-24"
-          hx-get="{{ url_for('catalog.availability') }}" hx-trigger="load, change, input from:#days delay:300ms" hx-target="#quote">
+          hx-get="{{ url_for('catalog.availability') }}" hx-trigger="pageshow from:window, change[!['binding', 'days'].includes(target.name)], input from:#days delay:300ms" hx-target="#quote" hx-params="not csrf_token">
       {{ form.csrf_token }}
       {{ form.device_type_id }}
       <h2 class="text-lg font-semibold">Reservieren</h2>
@@ -99,14 +103,18 @@
   // Zeigt nur die Felder, die zur gewählten Mietart passen.
   (function () {
     const form = document.getElementById('booking');
-    function update() {
+    function update(event) {
       const checked = form.querySelector('input[name="rental_type"]:checked');
       const type = checked ? checked.value : 'FOUR_HOURS';
       form.querySelectorAll('[data-show]').forEach(el => {
         el.hidden = !el.dataset.show.split(' ').includes(type);
+        // Ungültige Werte in versteckten Feldern würden das Absenden ohne sichtbaren Hinweis blockieren.
+        // Nicht schon beim ersten Aufruf: Nach "Zurück" stellt der Browser nur aktive Felder wieder her.
+        if (event) el.querySelectorAll('input, select').forEach(control => { control.disabled = el.hidden; });
       });
     }
     form.addEventListener('change', update);
+    window.addEventListener('pageshow', update);  // läuft vor dem Neuladen des Preises
     update();
   })();
 </script>

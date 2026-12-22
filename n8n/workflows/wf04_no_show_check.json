@@ -143,7 +143,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify(Object.assign({}, $json, { event: 'reservation.no_show' })) }}"
+        "jsonBody": "={{ JSON.stringify(Object.assign({ event: 'reservation.no_show' }, $json)) }}"
       },
       "retryOnFail": true,
       "maxTries": 3,

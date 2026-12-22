@@ -85,6 +85,7 @@ flowchart LR
   B -- nein --> C[Antwort 401]
   B -- ja --> D[Antwort 200] --> E[Mail bauen<br/><i>Code</i>]
   E --> F{Mail nötig?<br/><i>IF</i>} -- ja --> G[Mail senden<br/><i>Gmail SMTP</i>]
+  G --> J{War es die<br/>Erinnerung?} -- ja --> K[Flask:<br/>reminder-delivered]
   E --> H[EventLog-Eintrag<br/><i>Set</i>] --> I[EventLog in Airtable]
 ```
 
@@ -94,7 +95,8 @@ flowchart LR
 | Secret korrekt? | Vergleicht den Header `X-HubRent-Secret` mit `N8N_WEBHOOK_SECRET`. Fremde Aufrufe bekommen 401. |
 | Antwort 200 | Antwortet **sofort**, damit Flask nie auf den Mailversand warten muss. |
 | Mail bauen | Wählt pro Event die Vorlage aus [`src/mail_templates.js`](src/mail_templates.js), baut HTML und Klartext. Events ohne Mail (z. B. `strike.issued`) bekommen `send: false`. |
-| Mail senden | Gmail über SMTP mit App-Passwort. |
+| Mail senden | Gmail über SMTP mit App-Passwort, bis zu 3 Versuche. |
+| Flask: reminder-delivered | Meldet nach dem Versand, dass die Erinnerung raus ist. Bleibt die Meldung aus, versucht WF-02 es nach 10 Minuten erneut. |
 | EventLog in Airtable | Protokolliert jedes Event. Läuft mit „continue on error“: Fällt Airtable aus, gehen die Mails trotzdem raus. |
 
 ### WF-02 Erinnerung T-48h · WF-03 Deadline T-24h · WF-04 No-Show-Check
@@ -112,8 +114,8 @@ flowchart LR
 |---|---|---|---|
 | **Airtable-Formel** | `PENDING`, noch keine Erinnerung, Start < jetzt + 48 h | `PENDING`, Start < jetzt + 24 h | `CONFIRMED`, nicht abgeholt, Start + 2 h < jetzt |
 | **Flask-Endpunkt** | `reminder-sent` | `auto-cancel` | `no-show` |
-| **Was Flask tut** | setzt `reminder_sent_at`, erzeugt neue Links | Status → `CANCELLED_AUTO` | Status → `NO_SHOW`, Strike, ggf. Gebühr |
-| **Event an WF-01** | `reservation.reminder` | `reservation.auto_cancelled` | `reservation.no_show` |
+| **Was Flask tut** | merkt den Versuch, erzeugt neue Links | Status → `CANCELLED_AUTO` | Status → `NO_SHOW`, Strike, ggf. Gebühr. War das Gerät nicht zurück: kostenlos beenden |
+| **Event an WF-01** | `reservation.reminder` | `reservation.auto_cancelled` | `reservation.no_show` oder `reservation.unavailable` |
 
 Ausgeschrieben sehen die Formeln so aus (die Zahlen kommen aus der `.env`, im Demo-Modus Minuten statt Stunden):
 
@@ -148,10 +150,11 @@ sequenceDiagram
   N2->>AT: Suche: PENDING, ohne Erinnerung, Start < jetzt + 48 h
   AT-->>N2: Reservierung rec123
   N2->>F: POST /api/internal/reservations/rec123/reminder-sent
-  F->>F: Regel prüfen, reminder_sent_at setzen, neuen Token erzeugen
+  F->>F: Regel prüfen, Versuch merken, neuen Token erzeugen
   F-->>N2: { changed: true, links: { confirm, cancel }, customer, … }
   N2->>N1: Event reservation.reminder
   N1->>K: Mail „Bleibt es bei deiner Reservierung?“
+  N1->>F: POST …/reminder-delivered (setzt reminder_sent_at)
   K->>F: Klick auf „Ja, ich hole es ab“
   F->>N1: Event reservation.confirmed
   N1->>K: Mail mit PIN
@@ -170,6 +173,8 @@ sequenceDiagram
   wirklich zulässig ist, prüft Flask. So kann ein falsch eingestellter Cron keine Regel brechen.
 - **Idempotenz statt Zustand in n8n.** Ein zweiter Aufruf liefert `changed: false` und tut nichts. Deshalb darf die
   HTTP-Node bei Fehlern wiederholen (3 Versuche), und doppelte Treffer sind harmlos.
+- **Status zuletzt, Versand bestätigt.** Flask schreibt den No-Show-Status erst, wenn Strike und Gebühr verbucht sind.
+  Bricht etwas ab, findet der nächste Cron-Lauf die Reservierung wieder. Eine Erinnerung zählt erst nach der Meldung aus WF-01.
 - **Eine Mail-Stelle.** WF-02 bis WF-04 bauen keine Mails selbst, sondern geben ihr Ergebnis an WF-01 weiter.
   Textänderungen passieren an einem Ort. Die Vorlagen werden in Tests mit echten Daten aus Flask gerendert.
 - **„Jetzt“ kommt von n8n.** Die Formeln nutzen den Zeitstempel des Cron-Laufs statt Airtables `NOW()`, damit das

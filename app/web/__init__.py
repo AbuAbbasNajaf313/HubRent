@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from flask import Flask, current_app, flash, redirect, render_template, request, url_for
 from flask_login import LoginManager, UserMixin, current_user
 from flask_wtf.csrf import CSRFError, CSRFProtect
+from werkzeug.exceptions import HTTPException
+from werkzeug.routing import RoutingException
 
 from app.domain.models import Customer, RentalType, ReservationStatus as S
 
@@ -75,10 +78,26 @@ def local_day(value: datetime) -> str:
 
 
 def safe_next(target: str | None) -> str | None:
-    """Nur relative Pfade erlauben, sonst wäre ?next=https://boese.example ein offener Redirect."""
-    if target and target.startswith("/") and not target.startswith("//") and "\\" not in target:
-        return target
-    return None
+    """Nur eigene Seiten erlauben, die man per GET öffnen kann.
+
+    Fremde Adressen (?next=https://boese.example) wären ein offener Redirect. Adressen wie
+    ``/buchen`` können nur POST und würden nach dem Login auf einer Fehlerseite enden.
+    """
+    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+        return None
+    try:
+        current_app.url_map.bind("").match(urlsplit(target).path, method="GET")
+    except (HTTPException, RoutingException):
+        return None
+    return target
+
+
+def referring_page() -> str | None:
+    """Die eigene Seite, von der die Anfrage kam (z. B. die mit dem Formular)."""
+    ref = urlsplit(request.referrer or "")
+    if ref.netloc != request.host:
+        return None
+    return safe_next(ref.path + (f"?{ref.query}" if ref.query else ""))
 
 
 def init_web(app: Flask) -> None:
@@ -108,6 +127,7 @@ def init_web(app: Flask) -> None:
 
     for bp in (auth.bp, catalog.bp, account.bp, reservation_links.bp, internal_api.bp, terminal.bp):
         app.register_blueprint(bp)
+    csrf.exempt(terminal.bp)  # prüft das Token selbst und zeigt den Fehler am Terminal an
 
     @app.errorhandler(404)
     def not_found(_):
@@ -116,4 +136,4 @@ def init_web(app: Flask) -> None:
     @app.errorhandler(CSRFError)
     def csrf_error(_):
         flash("Das Formular war abgelaufen. Bitte versuche es noch einmal.", "error")
-        return redirect(safe_next(request.path) or url_for("catalog.index"))
+        return redirect(safe_next(request.path) or referring_page() or url_for("catalog.index"))
